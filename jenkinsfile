@@ -1,0 +1,47 @@
+pipeline {
+    agent none
+    environment {
+        JFROG_USER = 'carbon_artifactory_user'
+        JFROG_CREDENTIALS = credentials('CARBON_ARTIFACTORY_PASSWORD')
+        JFROG_REPOSITORY = 'e-car-docker-virtual.docker.lowes.com/carbon/goldilock'
+        CARBON_HELM_REPOSITORY = 'e-car-helm-local'
+    }
+    stages {
+        stage('Helm Package and Push Chart to Artifactory') {
+            agent { 
+                docker {
+                    label 'docker'
+                    image 'e-car-docker-virtual.docker.lowes.com/base-images/irs-image-helm:v3.5.4'
+                    alwaysPull true
+                    args '-u root:root'
+                } 
+            }
+            steps {
+                script {
+                   CHART_NAME = sh(script: '''yq e '.name' Chart.yaml''', returnStdout: true).trim()
+                   CHART_VERSION = sh(script: '''yq e '.version' Chart.yaml''', returnStdout: true).trim()
+                    sh """
+
+                        mv chart ${CHART_NAME} && cd ${CHART_NAME} && helm dependency build && cd ../
+                        helm package ${CHART_NAME}
+
+                        curl -u ${JFROG_USER}:'$JFROG_CREDENTIALS' -XPUT https://artifactory.lowes.com/artifactory/${CARBON_HELM_REPOSITORY}/goldilock -T ${CHART_NAME}-${CHART_VERSION}.tgz
+                        curl -u ${JFROG_USER}:'$JFROG_CREDENTIALS' -XPOST https://artifactory.lowes.com/artifactory/api/helm/${CARBON_HELM_REPOSITORY}/reindex
+
+                        rm ${CHART_NAME}-${CHART_VERSION}.tgz
+                    """
+                }
+            }
+        }
+    }
+    post {
+        failure {
+            script {
+                mail (to: 'sureshkumar.mallekedi@lowes.com',
+                        subject: "Job '${env.JOB_NAME}' (${env.BUILD_NUMBER}) failed.",
+                        body: "Please visit ${env.BUILD_URL} for further information."
+                );
+            }
+        }
+    }
+}
